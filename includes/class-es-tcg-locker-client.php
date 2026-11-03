@@ -299,10 +299,20 @@ class ES_TCG_Locker_Client {
 			return array_slice( $lockers, 0, $limit );
 		}
 
+		// Every word must appear somewhere, in any order: "centurion pick n pay"
+		// and "pick n pay centurion" find the same locker.
+		$words   = preg_split( '/\s+/', $q );
 		$matches = array();
 		foreach ( $lockers as $l ) {
 			$hay = strtolower( $l['name'] . ' ' . $l['address'] . ' ' . $l['town'] . ' ' . $l['postcode'] . ' ' . $l['code'] );
-			if ( false !== strpos( $hay, $q ) ) {
+			$hit = true;
+			foreach ( $words as $w ) {
+				if ( false === strpos( $hay, $w ) ) {
+					$hit = false;
+					break;
+				}
+			}
+			if ( $hit ) {
 				$matches[] = $l;
 				if ( count( $matches ) >= $limit ) {
 					break;

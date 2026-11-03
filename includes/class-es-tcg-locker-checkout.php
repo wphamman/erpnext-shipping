@@ -173,6 +173,46 @@ class ES_TCG_Locker_Checkout {
 		return $email && is_callable( array( $email, 'is_enabled' ) ) && $email->is_enabled();
 	}
 
+	/**
+	 * What to tell a customer who has chosen a locker but has no priced locker rate.
+	 *
+	 * The usual cause is that no address has been entered yet: rates are only
+	 * calculated once a postcode or town is known (the same test as
+	 * ES_Shipping_Method::do_calculate_shipping), so the locker cannot be priced.
+	 * The old one-size message ("no locker rate is available for this cart yet")
+	 * read as "this locker can't be used" and stopped real customers ordering.
+	 * Once an address is in, a missing rate means locker delivery genuinely can't
+	 * take this order (split fulfilment, an ineligible or oversized item, no
+	 * fitting box, provider error). Another locker rarely helps with those, so
+	 * point them at another delivery option.
+	 *
+	 * @param bool $has_destination Whether the customer has a postcode or town.
+	 * @return string
+	 */
+	public static function pre_rate_notice( $has_destination ) {
+		if ( ! $has_destination ) {
+			return __( 'Enter your delivery address to see the locker price.', 'erpnext-shipping' );
+		}
+		return __( 'Locker delivery isn\'t available for this order. Please choose another delivery option.', 'erpnext-shipping' );
+	}
+
+	/**
+	 * Whether rates can be calculated for the customer's address yet: WooCommerce
+	 * considers it complete enough (with "shipping cost requires address", that
+	 * can mean postcode AND town) and our own rate gate has a postcode or town.
+	 */
+	private static function customer_has_destination() {
+		if ( ! function_exists( 'WC' ) || ! WC()->customer ) {
+			return false;
+		}
+		if ( WC()->cart && is_callable( array( WC()->cart, 'show_shipping' ) ) && ! WC()->cart->show_shipping() ) {
+			return false;
+		}
+		$postcode = (string) WC()->customer->get_shipping_postcode();
+		$city     = (string) WC()->customer->get_shipping_city();
+		return '' !== trim( $postcode ) || '' !== trim( $city );
+	}
+
 	/** Show selected-locker controls directly beneath the real priced WC rate. */
 	public static function render_rate_selector( $method, $index ) {
 		$rate_id = is_object( $method ) && method_exists( $method, 'get_id' ) ? $method->get_id() : '';
@@ -227,7 +267,7 @@ class ES_TCG_Locker_Checkout {
 						<br><span class="es-locker-addr"><?php echo esc_html( $sel['address'] ); ?></span>
 					<?php endif; ?>
 					<?php if ( $pre_rate ) : ?>
-						<br><span class="es-locker-unavailable"><?php esc_html_e( 'Selected, but no locker rate is available for this cart yet.', 'erpnext-shipping' ); ?></span>
+						<br><span class="es-locker-unavailable"><?php echo esc_html( self::pre_rate_notice( self::customer_has_destination() ) ); ?></span>
 					<?php endif; ?>
 					<br><span class="es-locker-window">
 						<?php

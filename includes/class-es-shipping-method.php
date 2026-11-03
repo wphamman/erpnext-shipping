@@ -1683,8 +1683,8 @@ class ES_Shipping_Method extends WC_Shipping_Method {
 	 * rates and provide the explicit net + tax map. This keeps the displayed gross
 	 * unchanged and gives order/ERP sync distinct shipping_total/shipping_tax.
 	 *
-	 * TCG Locker deliberately does not use this helper: its pricing contract
-	 * already supplies an ex-VAT Woo cost and lets Woo calculate the one tax.
+	 * TCG Locker uses it too: maybe_add_locker_rate() passes the VAT-inclusive
+	 * customer charge (customer_charge_incl), split here like a carrier quote.
 	 */
     private function add_tax_inclusive_rate( array $args ) {
         $gross = $args['cost'] ?? null;

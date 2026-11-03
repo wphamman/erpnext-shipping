@@ -4,6 +4,20 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [1.15.2] - 2026-11-03
+
+### Fixed
+- **Locker checkout message no longer turns customers away.** A customer who chose a locker before entering an address saw *"Selected, but no locker rate is available for this cart yet."*, which reads as "this locker can't be used". Rates are only calculated once a postcode or town is known, so nothing could be priced yet. A real retail customer (Royal Uniondale locker, 2026-11-01) gave up and emailed instead. The message now depends on the state: no address yet → *"Enter your delivery address to see the locker price."*; address entered but locker delivery can't take the order (split, ineligible or oversized item, provider error) → *"Locker delivery isn't available for this order. Please choose another delivery option."*
+- **Stock sync refuses an ERP answer that would empty a whole location.** ERPNext answers a Bin query that matches nothing (renamed warehouse, or an API user without permission on a warehouse) with an empty list, not an error. The sync used to apply it and mark every product stocked there out of stock within 15 minutes. Now, if a mapped location held stock at the last sync and returns none, the sync is refused with an explanatory error and nothing is written. The cron now logs failed syncs (it previously discarded the error). Matters for the planned move of the ERP API key to a scoped user.
+- **A backordered item no longer splits the order.** In the split planner, an item with no stock anywhere always went to the first location, so a cart of one Cape-Town-only item plus one backordered item became a two-location shipment: summed door rates, free shipping removed with the "multiple warehouses" notice, and no TCG Locker. Backordered items are now placed last, with the shipment already holding the most items, independent of cart order.
+- **Pickup message for backorders.** When an item isn't in stock at any branch, pickup still can't be offered, but the message now says *"Some items in your order aren't in stock yet…"* instead of wrongly claiming the order *"includes items from more than one branch"*.
+- **MDS tracking links work again.** `collivery.co.za/tracking/<waybill>` now redirects to a 404 on collivery.net, so every MDS "Shipped" email and My Account link was dead. Links now use `https://collivery.net/tracking?waybill=<waybill>`, which pre-fills and searches.
+- **Heavy-items notice only when it applies.** *"Free shipping is not available for orders containing heavy items"* showed on every cart with a heavy item, even far below the free-shipping threshold. It now shows only when a free rate was actually removed.
+- **Locker search matches words in any order.** "centurion pick n pay" found nothing while "pick n pay centurion" worked; every word now just has to appear somewhere in the locker's name, address, town, postcode or code.
+
+### Docs
+- Corrected the shipping-tax notes: TCG Locker does pass its VAT-inclusive customer charge through `add_tax_inclusive_rate()` (behaviour unchanged).
+
 ## [1.15.1] - 2026-09-01
 
 ### Added

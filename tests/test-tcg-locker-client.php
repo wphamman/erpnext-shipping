@@ -187,6 +187,9 @@ es_test( 'search + server-side locker validation', function () {
 	es_eq( 1, count( $c->search_lockers( 'Silverton' ) ), 'search by name' );
 	es_eq( 2, count( $c->search_lockers( '' ) ), 'empty query returns all (limited)' );
 	es_eq( 1, count( $c->search_lockers( '', 1 ) ), 'limit honoured' );
+	es_eq( 1, count( $c->search_lockers( 'locker silverton' ) ), 'words match in any order' );
+	es_eq( 1, count( $c->search_lockers( '  Silverton   0184 ' ) ), 'extra spaces and mixed fields' );
+	es_eq( 0, count( $c->search_lockers( 'silverton brackenfell' ) ), 'every word must match the same locker' );
 
 	es_ok( null !== $c->get_locker( 'CG929' ), 'known code resolves' );
 	es_ok( null === $c->get_locker( 'FORGED' ), 'unknown/tampered code rejected' );

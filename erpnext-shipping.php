@@ -2,7 +2,7 @@
 /**
  * Plugin Name: ERPNext Shipping for WooCommerce
  * Description: Real-time multi-carrier shipping rates with ERPNext stock-based warehouse routing.
- * Version: 1.15.1
+ * Version: 1.15.2
  * Author: ERPNext Shipping Contributors
  * Requires Plugins: woocommerce
  * Requires at least: 6.0
@@ -17,7 +17,7 @@
 
 defined( 'ABSPATH' ) || exit;
 
-define( 'ES_SHIPPING_VERSION', '1.15.1' );
+define( 'ES_SHIPPING_VERSION', '1.15.2' );
 define( 'ES_SHIPPING_PATH', plugin_dir_path( __FILE__ ) );
 
 // TCG Locker (PUDO) — sandbox API base default. Origin is derived by stripping
@@ -431,12 +431,16 @@ add_filter( 'woocommerce_package_rates', function ( $rates, $package ) {
         foreach ( $package['contents'] as $item ) {
             $product = $item['data'];
             if ( $product && in_array( $product->get_shipping_class(), $excluded_classes, true ) ) {
+                $had_free = false;
                 foreach ( $rates as $rate_id => $rate ) {
                     if ( $is_free_rate( $rate_id, $rate ) ) {
+                        $had_free = true;
                         unset( $rates[ $rate_id ] );
                     }
                 }
-                if ( WC()->session && ! WC()->session->get( 'es_heavy_notice_shown' ) ) {
+                // Only explain when free shipping was actually taken away; a cart
+                // nowhere near the threshold shouldn't be told it lost it.
+                if ( $had_free && WC()->session && ! WC()->session->get( 'es_heavy_notice_shown' ) ) {
                     wc_add_notice(
                         __( 'Free shipping is not available for orders containing heavy items. Standard shipping rates apply.', 'erpnext-shipping' ),
                         'notice'
@@ -674,7 +678,10 @@ add_action( 'es_shipping_stock_sync', function () {
 
         try {
             $sync = new ES_Stock_Sync( $settings );
-            $sync->sync();
+            if ( ! $sync->sync() && '' !== $sync->last_error ) {
+                // A refused sync (e.g. the vanished-location guard) must not be silent.
+                error_log( '[ERPNext Shipping] ERROR: Instance ' . $instance_id . ' sync failed: ' . $sync->last_error );
+            }
             // Success - no logging needed (runs every 15min, would spam logs)
         } catch ( Exception $e ) {
             error_log( '[ERPNext Shipping] ERROR: Instance ' . $instance_id . ' sync failed: ' . $e->getMessage() );

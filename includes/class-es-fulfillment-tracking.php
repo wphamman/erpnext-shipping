@@ -22,7 +22,9 @@ class ES_Fulfillment_Tracking {
         ),
         'mds-collivery' => array(
             'name'    => 'MDS Collivery',
-            'url'     => 'https://www.collivery.co.za/tracking/%s',
+            // collivery.co.za/tracking/<n> now redirects to a collivery.net 404; the
+            // tracking page reads ?waybill= (verified 2026-11-03).
+            'url'     => 'https://collivery.net/tracking?waybill=%s',
             'aliases' => array( 'collivery', 'mds', 'mds collivery' ),
         ),
         // TCG Locker (PUDO) locker-to-locker. Tracking is AUTHENTICATED-only

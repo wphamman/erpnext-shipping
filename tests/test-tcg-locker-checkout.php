@@ -3,6 +3,10 @@
 
 defined( 'ABSPATH' ) || exit;
 
+if ( ! function_exists( '__' ) ) {
+	function __( $text, $domain = 'default' ) { return $text; }
+}
+
 if ( ! function_exists( 'WC' ) ) {
 	function WC() {
 		return $GLOBALS['es_checkout_fake_wc'];
@@ -37,10 +41,15 @@ class ES_Checkout_Fake_Shipping {
 
 class ES_Checkout_Fake_Cart {
 	public $calculate_calls = 0;
+	public $show_shipping   = true;
 	private $shipping;
 
 	public function __construct( $shipping ) {
 		$this->shipping = $shipping;
+	}
+
+	public function show_shipping() {
+		return $this->show_shipping;
 	}
 
 	public function calculate_shipping() {
@@ -56,15 +65,30 @@ class ES_Checkout_Fake_Cart {
 	}
 }
 
+class ES_Checkout_Fake_Customer {
+	public $postcode = '';
+	public $city     = '';
+
+	public function get_shipping_postcode() {
+		return $this->postcode;
+	}
+
+	public function get_shipping_city() {
+		return $this->city;
+	}
+}
+
 class ES_Checkout_Fake_WC {
 	public $session;
 	public $cart;
+	public $customer;
 	private $shipping_instance;
 
 	public function __construct() {
 		$this->session           = new ES_Checkout_Fake_Session();
 		$this->shipping_instance = new ES_Checkout_Fake_Shipping();
 		$this->cart              = new ES_Checkout_Fake_Cart( $this->shipping_instance );
+		$this->customer          = new ES_Checkout_Fake_Customer();
 	}
 
 	public function shipping() {
@@ -102,4 +126,30 @@ es_test( 'clearing locker selection removes chosen locker rate and invalidates c
 
 	es_eq( array(), $wc->session->get( 'chosen_shipping_methods' ), 'removed locker rate is no longer chosen' );
 	es_ok( in_array( 'shipping_for_package_0', $wc->session->unset_keys, true ), 'clear invalidates the package cache too' );
+} );
+
+es_test( 'pre-rate locker notice tells an address-less customer to enter their address', function () {
+	$no_addr = ES_TCG_Locker_Checkout::pre_rate_notice( false );
+	$has     = ES_TCG_Locker_Checkout::pre_rate_notice( true );
+	es_contains( $no_addr, 'Enter your delivery address', 'no address: asks for the address' );
+	es_not_contains( $no_addr, 'isn\'t available', 'no address: does not claim the locker is unavailable' );
+	es_contains( $has, 'isn\'t available', 'address entered: says locker delivery is unavailable' );
+	es_contains( $has, 'another delivery option', 'address entered: points to another delivery option' );
+} );
+
+es_test( 'customer destination mirrors the rate gate: postcode or town, and WC ready to calculate', function () {
+	$wc = new ES_Checkout_Fake_WC();
+	$GLOBALS['es_checkout_fake_wc'] = $wc;
+	$method = new ReflectionMethod( ES_TCG_Locker_Checkout::class, 'customer_has_destination' );
+
+	es_eq( false, $method->invoke( null ), 'blank address: no destination' );
+	$wc->customer->city = '  ';
+	es_eq( false, $method->invoke( null ), 'whitespace-only town: no destination' );
+	$wc->customer->postcode = '6460';
+	es_eq( true, $method->invoke( null ), 'postcode entered: destination' );
+	$wc->customer->postcode = '';
+	$wc->customer->city     = 'Uniondale';
+	es_eq( true, $method->invoke( null ), 'town only: destination' );
+	$wc->cart->show_shipping = false;
+	es_eq( false, $method->invoke( null ), 'WC says the address is not complete enough: no destination' );
 } );

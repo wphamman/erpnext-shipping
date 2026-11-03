@@ -59,7 +59,7 @@ class ES_Fulfillment_Checkout {
         <div class="es-pickup-selector" data-rate-id="<?php echo esc_attr( $method->id ); ?>" style="<?php echo $is_selected ? '' : 'display:none;'; ?>">
             <?php if ( empty( $feasible ) ) : ?>
                 <div class="es-pickup-unavailable">
-                    <?php esc_html_e( 'This order includes items from more than one branch, so it can’t be collected as a single pickup. Please choose a delivery option instead.', 'erpnext-shipping' ); ?>
+                    <?php echo esc_html( self::no_pickup_message() ); ?>
                 </div>
             <?php else : ?>
                 <label for="es_pickup_location_<?php echo esc_attr( $index ); ?>" class="es-pickup-label">
@@ -184,7 +184,7 @@ class ES_Fulfillment_Checkout {
 
         if ( empty( $feasible_ids ) ) {
             // No single pickup point can supply the whole cart → block (margin protection).
-            wc_add_notice( __( 'Your order includes items from more than one branch, so it can’t be collected as a single pickup. Please choose a delivery option instead.', 'erpnext-shipping' ), 'error' );
+            wc_add_notice( self::no_pickup_message(), 'error' );
         } elseif ( empty( $location_id ) ) {
             wc_add_notice( __( 'Please select a pickup location.', 'erpnext-shipping' ), 'error' );
         } elseif ( ! self::is_valid_pickup_location( $location_id ) ) {
@@ -285,6 +285,42 @@ class ES_Fulfillment_Checkout {
             }
         }
         return true;
+    }
+
+    /**
+     * Why no pickup point can take this cart. Items with too little stock across
+     * ALL branches (backorders) block every point too; telling those customers
+     * their order "includes items from more than one branch" was simply wrong.
+     *
+     * @return string
+     */
+    private static function no_pickup_message() {
+        if ( self::cart_has_item_short_everywhere() ) {
+            return __( 'Some items in your order aren’t in stock yet, so it can’t be collected as a pickup. Please choose a delivery option instead.', 'erpnext-shipping' );
+        }
+        return __( 'This order includes items from more than one branch, so it can’t be collected as a single pickup. Please choose a delivery option instead.', 'erpnext-shipping' );
+    }
+
+    /** Whether any warehoused cart line has less stock than ordered across all branches combined. */
+    private static function cart_has_item_short_everywhere() {
+        if ( ! WC()->cart ) {
+            return false;
+        }
+        $terms = self::all_warehouse_terms();
+        foreach ( WC()->cart->get_cart() as $item ) {
+            $pid = ! empty( $item['variation_id'] ) ? $item['variation_id'] : $item['product_id'];
+            if ( ! self::product_has_location_stock( $pid ) ) {
+                continue;
+            }
+            $total = 0;
+            foreach ( $terms as $term ) {
+                $total += floatval( get_post_meta( $pid, '_stock_at_' . $term, true ) );
+            }
+            if ( $total + 0.001 < floatval( $item['quantity'] ) ) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**

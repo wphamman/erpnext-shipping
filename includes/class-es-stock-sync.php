@@ -173,6 +173,19 @@ class ES_Stock_Sync {
         // Get previous stock before overwriting — needed to zero out depleted items in SLW.
         $prev_stock = get_option( self::OPTION_STOCK, array() );
 
+        // Refuse a result that would empty a whole location at once. ERPNext answers
+        // a filter that matches nothing (renamed warehouse, or an API user without
+        // permission on a warehouse) with an empty list, not an error, and applying
+        // it would mark every product stocked there out of stock.
+        $vanished = self::vanished_locations( is_array( $prev_stock ) ? $prev_stock : array(), $stock, $location_ids );
+        if ( ! empty( $vanished ) ) {
+            $this->last_error = sprintf(
+                'ERPNext returned no stock for location(s) %s, which held stock at the last sync. Sync refused so products are not marked out of stock. Check the ERPNext warehouse names and the API user\'s warehouse permissions; if a location really is empty, remove its warehouse mapping.',
+                implode( ', ', $vanished )
+            );
+            return false;
+        }
+
         update_option( self::OPTION_STOCK, $stock, false );
         update_option( self::OPTION_LAST_SYNC, time(), false );
 
@@ -390,9 +403,77 @@ class ES_Stock_Sync {
         }
 
         // No location can fully fulfill — split across locations.
-        // Strategy: assign each item to the location with sufficient stock.
-        // If multiple locations have it, prefer the one that already has the most items assigned.
+        $shipments = self::assign_split_shipments( $cart_items, $stock, $location_ids );
+
+        // If everything ended up in one location, it's a single shipment.
+        if ( count( $shipments ) === 1 ) {
+            $loc_id = array_key_first( $shipments );
+            return array(
+                'type'     => 'single',
+                'location' => $loc_id,
+                'items'    => $shipments[ $loc_id ],
+            );
+        }
+
+        return array(
+            'type'      => 'split',
+            'shipments' => $shipments,
+        );
+    }
+
+    /**
+     * Configured locations that held stock at the last sync but have none now.
+     *
+     * @param array $prev_stock   item_code => [ location_id => qty ] from the last sync.
+     * @param array $stock        The same shape from this sync.
+     * @param array $location_ids Locations currently mapped to ERPNext warehouses.
+     * @return array Location ids.
+     */
+    public static function vanished_locations( $prev_stock, $stock, $location_ids ) {
+        $vanished = array();
+        foreach ( $location_ids as $loc_id ) {
+            $had = false;
+            foreach ( $prev_stock as $qtys ) {
+                if ( is_array( $qtys ) && floatval( $qtys[ $loc_id ] ?? 0 ) > 0 ) {
+                    $had = true;
+                    break;
+                }
+            }
+            if ( ! $had ) {
+                continue;
+            }
+            $has = false;
+            foreach ( $stock as $qtys ) {
+                if ( floatval( $qtys[ $loc_id ] ?? 0 ) > 0 ) {
+                    $has = true;
+                    break;
+                }
+            }
+            if ( ! $has ) {
+                $vanished[] = $loc_id;
+            }
+        }
+        return $vanished;
+    }
+
+    /**
+     * Assign cart items to locations when no single location holds the whole cart.
+     *
+     * Each item goes to a location with enough stock, preferring the one already
+     * holding the most items. An item short everywhere goes to the location with
+     * the most of it. An item with no stock anywhere (backorder) is placed last,
+     * with the shipment already holding the most items, so it never forces a
+     * split on its own; before v1.15.2 it always went to the first location,
+     * which split the cart, summed two door rates and removed free shipping.
+     *
+     * @param array $cart_items   Items with 'sku' and 'qty'.
+     * @param array $stock        item_code => [ location_id => qty ].
+     * @param array $location_ids Dispatch locations, in priority order.
+     * @return array location_id => items (no empty entries).
+     */
+    public static function assign_split_shipments( $cart_items, $stock, $location_ids ) {
         $shipments = array(); // location_id => array of items
+        $unstocked = array();
 
         foreach ( $cart_items as $item ) {
             $sku       = $item['sku'];
@@ -432,26 +513,29 @@ class ES_Stock_Sync {
                         $best_qty = $q;
                     }
                 }
+                if ( $best_qty <= 0 ) {
+                    $unstocked[] = $item;
+                    continue;
+                }
                 $shipments[ $best ][] = $item;
             }
         }
 
-        // Remove empty entries.
-        $shipments = array_filter( $shipments );
-
-        // If everything ended up in one location, it's a single shipment.
-        if ( count( $shipments ) === 1 ) {
-            $loc_id = array_key_first( $shipments );
-            return array(
-                'type'     => 'single',
-                'location' => $loc_id,
-                'items'    => $shipments[ $loc_id ],
-            );
+        // Backordered items join the shipment holding the most items.
+        foreach ( $unstocked as $item ) {
+            $best     = $location_ids[0];
+            $best_cnt = 0;
+            foreach ( $location_ids as $loc_id ) {
+                $cnt = count( $shipments[ $loc_id ] ?? array() );
+                if ( $cnt > $best_cnt ) {
+                    $best     = $loc_id;
+                    $best_cnt = $cnt;
+                }
+            }
+            $shipments[ $best ][] = $item;
         }
 
-        return array(
-            'type'      => 'split',
-            'shipments' => $shipments,
-        );
+        // Remove empty entries.
+        return array_filter( $shipments );
     }
 }
