@@ -4,6 +4,17 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [1.15.3] - 2026-12-03
+
+### Fixed
+- **Force ERPNext Sync works again, and can now create a missing Sales Order.** Since about 2026-09-01 woocommerce_fusion names web Sales Orders without zero-padding (`WEB1-030735` → `WEB1-31374`, wholesale `WEB3-2448`), but the plugin still guessed `{prefix}` + 6-digit padded id. So on both sites every Force Sync 404'd (`DoesNotExistError`), and the order panel showed the wrong SO name with a dead "Open in ERPNext" link. Syncing by SO name also could never create an order that hadn't reached ERPNext, which is what the button is for. Found on retail #31374 (R250 gift card whose ERP item had lost its WooCommerce link).
+  - Force Sync now sends Fusion the WooCommerce order reference (`{server}~{order id}`). Fusion updates the order's existing SO or creates it if missing (verified on Fusion v1.17.2: a re-run updated, no duplicate). The order note names the SO from Fusion's reply.
+  - The order panel, the "Open in ERPNext" link and the orders-list ERP Sync column look the SO up by `woocommerce_id` + this site's WooCommerce Server, excluding cancelled SOs. Amended orders (`WEB1-30976-1`) now resolve. Shows "not found in ERPNext" when there is none.
+  - The orders-list column is now scoped to this site's WooCommerce Server. Before, it matched on `woocommerce_id` alone, so a wholesale order could have been read as a retail one with the same number.
+
+### Changed
+- Setting **ERP Sales Order prefix** (`erp_so_prefix`) replaced by an optional **ERP WooCommerce Server** (`erp_woocommerce_server`). Leave it blank and the site's own domain is used, which matches ERPNext's WooCommerce Server names (`www.cactuscraft.co.za`, `wholesale.cactuscraft.co.za`). Also filterable via `es_erp_woocommerce_server`. The old stored prefix is ignored.
+
 ## [1.15.2] - 2026-11-03
 
 ### Fixed

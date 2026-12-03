@@ -89,11 +89,12 @@ class ES_Shipping_Method extends WC_Shipping_Method {
                 'title' => __( 'API Secret', 'erpnext-shipping' ),
                 'type'  => 'password',
             ),
-            'erp_so_prefix' => array(
-                'title'       => __( 'ERP Sales Order prefix', 'erpnext-shipping' ),
+            'erp_woocommerce_server' => array(
+                'title'       => __( 'ERP WooCommerce Server', 'erpnext-shipping' ),
                 'type'        => 'text',
-                'default'     => 'WEB1-',
-                'description' => __( 'Naming-series prefix woocommerce_fusion uses for Sales Orders created from this site (differs per WooCommerce Server, e.g. WEB1-, WEB3-). Used for ERPNext links and Force ERPNext Sync.', 'erpnext-shipping' ),
+                'default'     => '',
+                'placeholder' => (string) wp_parse_url( home_url(), PHP_URL_HOST ),
+                'description' => __( 'Name of this site\'s WooCommerce Server record in ERPNext (its domain). Leave blank to use this site\'s domain. Used to find this site\'s Sales Orders for the ERPNext link, the ERP sync column and Force ERPNext Sync.', 'erpnext-shipping' ),
             ),
             'erp_sync_button' => array(
                 'title' => __( 'Stock Sync', 'erpnext-shipping' ),

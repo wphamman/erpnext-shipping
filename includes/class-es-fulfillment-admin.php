@@ -208,15 +208,12 @@ class ES_Fulfillment_Admin {
      * "is this order actually in ERPNext right now?" indicator — instead of
      * trusting a stale force-sync note.
      *
-     * Site-scoped: matches the exact site-prefixed Sales Order name (e.g.
-     * `WEB1-030370`), NOT a bare numeric `woocommerce_id`. Retail (`WEB1-`) and
-     * wholesale (`WEB3-`) share one ERPNext and their order IDs can overlap, so an
-     * id-only lookup could return the other site's order. Uses its own
-     * `es_sync_state_so_{id}` transient (not the id-keyed orders-list column cache)
-     * so an id-scoped list result can never poison this panel. Cold cache = one
-     * scoped ERP GET (5s); ERPNext-unreachable is cached briefly (1 min) to re-check
-     * soon. (The batched orders-list column remains id-scoped — a pre-existing
-     * latent multi-site collision tracked separately from this accessor.)
+     * Site-scoped: finds the Sales Order by woocommerce_id + this site's
+     * WooCommerce Server (retail and wholesale share one ERPNext and their order
+     * ids can overlap), excluding cancelled SOs — see
+     * ES_Order_Actions::sales_order_query(). The state carries `so_name` (the real
+     * SO name, or '' when none) for the metabox link. Cold cache = one ERP GET
+     * (5s); ERPNext-unreachable is cached briefly (1 min) to re-check soon.
      *
      * NOTE: "✓ Synced" here means the Sales Order exists AND its woocommerce_status
      * maps to the WC status — the same (status-level, not field-level) definition
@@ -229,46 +226,30 @@ class ES_Fulfillment_Admin {
      */
     public static function get_sync_state( $order_id ) {
         $order_id  = intval( $order_id );
-        $cache_key = 'es_sync_state_so_' . $order_id;
+        $cache_key = 'es_sync_state_so2_' . $order_id;
         $state     = get_transient( $cache_key );
         if ( is_array( $state ) ) {
             return $state;
         }
 
-        $so_name = ( class_exists( 'ES_Order_Actions' ) && method_exists( 'ES_Order_Actions', 'derive_so_name' ) )
-            ? ES_Order_Actions::derive_so_name( $order_id )
-            : '';
-        if ( '' === $so_name ) {
-            // Can't resolve the site-prefixed name → don't guess against a bare id.
-            return array( 'marker' => '—', 'title' => 'Sales Order name unresolved' );
-        }
-
         $client = class_exists( 'ES_ERPNext_Client' ) ? ES_ERPNext_Client::from_settings( 5 ) : null;
-        if ( ! $client ) {
-            $state = array( 'marker' => '—', 'title' => 'ERPNext not configured' );
+        if ( ! $client || ! class_exists( 'ES_Order_Actions' ) ) {
+            $state = array( 'marker' => '—', 'title' => 'ERPNext not configured', 'so_name' => '' );
             set_transient( $cache_key, $state, 5 * MINUTE_IN_SECONDS );
             return $state;
         }
 
-        $body = $client->get( '/api/resource/Sales Order', array(
-            'fields'            => wp_json_encode( array( 'name', 'woocommerce_status', 'modified' ) ),
-            'filters'           => wp_json_encode( array(
-                array( 'name', '=', (string) $so_name ),
-            ) ),
-            'limit_page_length' => 1,
-        ) );
-
-        if ( is_wp_error( $body ) ) {
-            $state = array( 'marker' => '—', 'title' => 'ERPNext unreachable: ' . $body->get_error_message() );
+        $so = ES_Order_Actions::find_sales_order( $client, $order_id );
+        if ( is_wp_error( $so ) ) {
+            $state = array( 'marker' => '—', 'title' => 'ERPNext unreachable: ' . $so->get_error_message(), 'so_name' => '' );
             set_transient( $cache_key, $state, MINUTE_IN_SECONDS );
             return $state;
         }
 
-        $so = ( isset( $body['data'][0] ) && is_array( $body['data'][0] ) ) ? $body['data'][0] : null;
-
         $state = $so
             ? self::evaluate_sync_state( $order_id, $so )
             : array( 'marker' => '✗', 'title' => 'No Sales Order found in ERPNext' );
+        $state['so_name'] = $so ? (string) ( $so['name'] ?? '' ) : '';
         set_transient( $cache_key, $state, 5 * MINUTE_IN_SECONDS );
         return $state;
     }
@@ -315,23 +296,14 @@ class ES_Fulfillment_Admin {
             return get_transient( 'es_sync_state_' . $current_order_id );
         }
 
-        $body = $client->get( '/api/resource/Sales Order', array(
-            'fields'            => wp_json_encode( array( 'name', 'woocommerce_id', 'woocommerce_status', 'modified' ) ),
-            'filters'           => wp_json_encode( array(
-                array( 'woocommerce_id', 'in', array_map( 'strval', $to_query ) ),
-            ) ),
-            'limit_page_length' => 0,
-        ) );
+        $server = class_exists( 'ES_Order_Actions' ) ? ES_Order_Actions::woocommerce_server_name() : '';
+        $body   = ( '' === $server )
+            ? new WP_Error( 'es_no_woocommerce_server', 'WooCommerce Server name unresolved' )
+            : $client->get( '/api/resource/Sales Order', ES_Order_Actions::sales_order_query( $to_query, $server ) );
 
-        $found = array();
-        if ( ! is_wp_error( $body ) && isset( $body['data'] ) && is_array( $body['data'] ) ) {
-            foreach ( $body['data'] as $so ) {
-                $wid = intval( $so['woocommerce_id'] ?? 0 );
-                if ( $wid ) {
-                    $found[ $wid ] = $so;
-                }
-            }
-        }
+        $found = ( ! is_wp_error( $body ) && isset( $body['data'] ) && is_array( $body['data'] ) )
+            ? ES_Order_Actions::index_sales_orders( $body['data'] )
+            : array();
 
         foreach ( $to_query as $id ) {
             if ( isset( $found[ $id ] ) ) {

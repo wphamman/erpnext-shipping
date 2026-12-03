@@ -83,25 +83,31 @@ class ES_Order_Actions {
             return;
         }
         $order_id = $order->get_id();
-        $so_name  = self::derive_so_name( $order_id );
+        // The Sales Order name comes from ERPNext itself (looked up by WooCommerce
+        // order id + WooCommerce Server), never guessed from a naming pattern.
+        $sync     = ( class_exists( 'ES_Fulfillment_Admin' ) && method_exists( 'ES_Fulfillment_Admin', 'get_sync_state' ) )
+            ? ES_Fulfillment_Admin::get_sync_state( $order_id )
+            : null;
+        $so_name  = ( is_array( $sync ) && ! empty( $sync['so_name'] ) ) ? (string) $sync['so_name'] : '';
         $erp_url  = self::resolve_erp_url();
-        $erp_link = $erp_url ? trailingslashit( $erp_url ) . 'app/sales-order/' . $so_name : '';
+        $erp_link = ( $erp_url && '' !== $so_name ) ? trailingslashit( $erp_url ) . 'app/sales-order/' . rawurlencode( $so_name ) : '';
 
         $nonce = wp_create_nonce( 'es_order_actions_' . $order_id );
         ?>
         <p style="margin-top:0;">
             <strong><?php esc_html_e( 'Sales Order:', 'erpnext-shipping' ); ?></strong>
-            <code><?php echo esc_html( $so_name ); ?></code>
+            <?php if ( '' !== $so_name ) : ?>
+                <code><?php echo esc_html( $so_name ); ?></code>
+            <?php else : ?>
+                <em><?php esc_html_e( 'not found in ERPNext', 'erpnext-shipping' ); ?></em>
+            <?php endif; ?>
         </p>
         <?php
         // Authoritative live ERP-sync state (does this order actually exist in
-        // ERPNext right now?), reusing the same check as the orders-list column.
-        // This means a stale "sync failed" note from an earlier Force-Sync can no
-        // longer mislead — the panel always reflects current ERP reality. Shares
-        // the list column's 5-min transient, so a warm cache costs nothing.
-        if ( class_exists( 'ES_Fulfillment_Admin' ) && method_exists( 'ES_Fulfillment_Admin', 'get_sync_state' ) ) :
-            $sync = ES_Fulfillment_Admin::get_sync_state( $order_id );
-            if ( is_array( $sync ) ) :
+        // ERPNext right now?). A stale "sync failed" note from an earlier
+        // Force-Sync can no longer mislead — the panel reflects current ERP reality.
+        // Cached 5 min in a transient, so a warm cache costs nothing.
+        if ( is_array( $sync ) ) :
                 ?>
                 <p style="margin-top:0;">
                     <strong><?php esc_html_e( 'ERP sync:', 'erpnext-shipping' ); ?></strong>
@@ -110,7 +116,6 @@ class ES_Order_Actions {
                     ?></span>
                 </p>
                 <?php
-            endif;
         endif;
         ?>
         <?php if ( $erp_link ) : ?>
@@ -119,7 +124,7 @@ class ES_Order_Actions {
                     <?php esc_html_e( 'Open in ERPNext', 'erpnext-shipping' ); ?>
                 </a>
             </p>
-        <?php else : ?>
+        <?php elseif ( ! self::resolve_erp_url() ) : ?>
             <p><em><?php esc_html_e( 'Configure ERPNext URL in shipping method settings to enable the open link.', 'erpnext-shipping' ); ?></em></p>
         <?php endif; ?>
         <p>
@@ -449,9 +454,9 @@ class ES_Order_Actions {
             default:
                 wp_send_json_success( array(
                     'message' => sprintf(
-                        /* translators: %s = Sales Order name */
-                        __( 'Sync queued for %s — it runs in the background; the result is recorded in the order notes.', 'erpnext-shipping' ),
-                        self::derive_so_name( $order_id )
+                        /* translators: %d = order id */
+                        __( 'Sync queued for order #%d — it runs in the background; the result is recorded in the order notes.', 'erpnext-shipping' ),
+                        $order_id
                     ),
                 ) );
         }
@@ -527,13 +532,26 @@ class ES_Order_Actions {
             return;
         }
 
-        $so_name    = self::derive_so_name( $order_id );
+        // Sync by the WooCommerce order reference ("{server}~{id}"), not by a Sales
+        // Order name: Fusion then finds the order's existing SO itself (by
+        // woocommerce_id + woocommerce_server) and updates it, or CREATES it when the
+        // order never reached ERPNext — the case Force Sync exists for. (Syncing by
+        // sales_order_name 404s for a missing SO.) Verified against Fusion v1.17.2
+        // on 2026-12-03: a re-run on an existing order updated it, no duplicate.
+        $order_ref  = self::woocommerce_order_ref( $order_id );
         $started_at = microtime( true );
         $result     = $client->post(
             '/api/method/woocommerce_fusion.tasks.sync_sales_orders.run_sales_order_sync',
-            array( 'sales_order_name' => $so_name )
+            array( 'woocommerce_order_name' => $order_ref )
         );
         $elapsed = microtime( true ) - $started_at;
+        // Fusion answers with the synced [Sales Order, WooCommerce Order] docs; name
+        // the SO from that so the note needs no extra ERP call.
+        $so_name = is_wp_error( $result ) ? '' : self::so_name_from_sync_response( $result );
+        if ( '' === $so_name ) {
+            /* translators: %d = order id */
+            $so_name = sprintf( __( 'order #%d', 'erpnext-shipping' ), $order_id );
+        }
 
         // Hold the per-order lock through confirmation AND result logging — not
         // just the POST — so a second click/worker cannot start a competing sync
@@ -561,7 +579,11 @@ class ES_Order_Actions {
             $so_exists = false;
             if ( $is_error && ! $timed_out && $elapsed < self::FORCE_SYNC_CONFIRM_MAX_ELAPSED ) {
                 $confirm_client = ES_ERPNext_Client::from_settings( 5 );
-                $so_exists      = $confirm_client ? self::so_exists_for_order( $confirm_client, $so_name ) : false;
+                $found          = $confirm_client ? self::find_sales_order( $confirm_client, $order_id ) : null;
+                if ( is_array( $found ) ) {
+                    $so_exists = true;
+                    $so_name   = (string) ( $found['name'] ?? $so_name );
+                }
             }
 
             $outcome = self::decide_force_sync_outcome( $is_error, $timed_out, $so_exists, $so_name, $err );
@@ -572,7 +594,7 @@ class ES_Order_Actions {
             // accessor) so they re-check against ERPNext on next render instead of
             // showing a stale marker for up to 5 minutes.
             delete_transient( 'es_sync_state_' . $order_id );
-            delete_transient( 'es_sync_state_so_' . $order_id );
+            delete_transient( 'es_sync_state_so2_' . $order_id );
         } finally {
             delete_transient( $lock_key );
         }
@@ -591,7 +613,7 @@ class ES_Order_Actions {
      * @param bool   $is_error  The sync POST returned a WP_Error.
      * @param bool   $timed_out The error looked like a WP-side timeout.
      * @param bool   $so_exists A Sales Order for this order was confirmed in ERPNext.
-     * @param string $so_name   Derived Sales Order name (for the message).
+     * @param string $so_name   Sales Order name, or an "order #id" label when unknown (for the message).
      * @param string $err       Error message (for the note).
      * @return array{ok: bool|null, message: string} ok: true=success, false=failure, null=indeterminate/verify.
      */
@@ -625,32 +647,6 @@ class ES_Order_Actions {
     }
 
     /**
-     * Confirm whether THIS order's Sales Order exists in ERPNext, matched on the
-     * exact site-prefixed SO `name` (e.g. `WEB1-030370`). Matching by name — not a
-     * bare `woocommerce_id` — keeps the lookup scoped to the current WooCommerce
-     * site: retail (`WEB1-`) and wholesale (`WEB3-`) share one ERPNext and their
-     * numeric order IDs can overlap, so an id-only filter could match the OTHER
-     * site's order and wrongly downgrade a genuine failure. The name is the same
-     * one we asked Fusion to sync, so a correct POST target is a correct check.
-     * Any error / unreachable ERP conservatively returns false so the caller keeps
-     * its failure note rather than masking a real problem.
-     *
-     * @param ES_ERPNext_Client $client
-     * @param string            $so_name Site-prefixed Sales Order name.
-     * @return bool
-     */
-    private static function so_exists_for_order( $client, $so_name ) {
-        $body = $client->get( '/api/resource/Sales Order', array(
-            'fields'            => wp_json_encode( array( 'name' ) ),
-            'filters'           => wp_json_encode( array(
-                array( 'name', '=', (string) $so_name ),
-            ) ),
-            'limit_page_length' => 1,
-        ) );
-        return ! is_wp_error( $body ) && ! empty( $body['data'] ) && is_array( $body['data'] );
-    }
-
-    /**
      * Record a force-sync outcome on the order (private note + meta) so the
      * result of the async job is visible from the order screen.
      *
@@ -675,22 +671,141 @@ class ES_Order_Actions {
     // ── Helpers ────────────────────────────────────────────────────────────
 
     /**
-     * woocommerce_fusion uses a `{prefix}{padded order id}` naming series for
-     * WooCommerce-synced Sales Orders, with a different prefix per WooCommerce
-     * Server (site) — configured via the `erp_so_prefix` shipping-method
-     * setting (default `WEB1-`). This holds for online orders. ERP-generated
-     * orders use a different series, which is fine — this button only appears
-     * on WC orders.
+     * The WooCommerce Server name ERPNext/Fusion uses for THIS site — the name of
+     * its `WooCommerce Server` record, which is the site's domain (e.g.
+     * `www.cactuscraft.co.za`, `wholesale.cactuscraft.co.za`). Taken from the
+     * optional `erp_woocommerce_server` setting, else this site's home URL host.
+     * Filterable via `es_erp_woocommerce_server`.
      */
-    public static function derive_so_name( $order_id ) {
-        return self::resolve_so_prefix() . str_pad( (string) $order_id, 6, '0', STR_PAD_LEFT );
+    public static function woocommerce_server_name() {
+        $name = self::normalise_server_name( self::resolve_setting( 'erp_woocommerce_server' ), home_url() );
+        return (string) apply_filters( 'es_erp_woocommerce_server', $name );
     }
 
     /**
-     * Pull the Sales Order naming-series prefix from any shipping-method
-     * instance settings (same resolution pattern as resolve_erp_url).
+     * Pure: reduce a setting value or URL to a bare lowercase host. An empty
+     * override falls back to the home URL. Returns '' when no host can be read.
      */
-    public static function resolve_so_prefix() {
+    public static function normalise_server_name( $override, $home_url ) {
+        $value = trim( (string) $override );
+        if ( '' === $value ) {
+            $value = trim( (string) $home_url );
+        }
+        if ( '' === $value ) {
+            return '';
+        }
+        if ( false === strpos( $value, '://' ) ) {
+            $value = 'http://' . $value;
+        }
+        $host = parse_url( $value, PHP_URL_HOST );
+        return is_string( $host ) ? strtolower( rtrim( $host, '.' ) ) : '';
+    }
+
+    /**
+     * Fusion's reference for a WooCommerce order: "{server}~{order id}".
+     */
+    public static function woocommerce_order_ref( $order_id ) {
+        return self::woocommerce_server_name() . '~' . intval( $order_id );
+    }
+
+    /**
+     * Pure: query args for "the Sales Orders of these WooCommerce orders on this
+     * server". Scoped by woocommerce_server because retail and wholesale share one
+     * ERPNext and their order ids can overlap. Cancelled SOs (docstatus 2) are
+     * excluded, so an amended order (`WEB1-30976-1`) resolves to its live
+     * amendment. Newest first, so the first row per order id wins.
+     *
+     * Why not a name pattern: Fusion stopped zero-padding SO names around
+     * 2026-09-01 (`WEB1-030735` → `WEB1-31374`), which silently broke every
+     * name-based lookup. ERPNext's own woocommerce_id is the stable key.
+     *
+     * @param int[]  $order_ids
+     * @param string $server
+     * @return array
+     */
+    public static function sales_order_query( array $order_ids, $server ) {
+        return array(
+            'fields'            => json_encode( array( 'name', 'woocommerce_id', 'woocommerce_status', 'modified' ) ),
+            'filters'           => json_encode( array(
+                array( 'woocommerce_server', '=', (string) $server ),
+                array( 'woocommerce_id', 'in', array_values( array_map( 'strval', array_map( 'intval', $order_ids ) ) ) ),
+                array( 'docstatus', '!=', 2 ),
+            ) ),
+            'order_by'          => 'creation desc',
+            'limit_page_length' => 0,
+        );
+    }
+
+    /**
+     * Pure: index Sales Order rows by woocommerce_id, keeping the first row per id
+     * (rows arrive newest first — see sales_order_query()).
+     *
+     * @param array $rows
+     * @return array<int,array>
+     */
+    public static function index_sales_orders( $rows ) {
+        $by_id = array();
+        foreach ( (array) $rows as $row ) {
+            if ( ! is_array( $row ) ) {
+                continue;
+            }
+            $wid = intval( $row['woocommerce_id'] ?? 0 );
+            if ( $wid > 0 && ! isset( $by_id[ $wid ] ) ) {
+                $by_id[ $wid ] = $row;
+            }
+        }
+        return $by_id;
+    }
+
+    /**
+     * Find this order's Sales Order in ERPNext by woocommerce_id + this site's
+     * WooCommerce Server.
+     *
+     * @param ES_ERPNext_Client $client
+     * @param int               $order_id
+     * @return array|null|WP_Error The SO row, null when there is none, WP_Error when ERPNext can't be read.
+     */
+    public static function find_sales_order( $client, $order_id ) {
+        $server = self::woocommerce_server_name();
+        if ( '' === $server ) {
+            return new WP_Error( 'es_no_woocommerce_server', 'Could not work out this site\'s WooCommerce Server name.' );
+        }
+        $body = $client->get( '/api/resource/Sales Order', self::sales_order_query( array( $order_id ), $server ) );
+        if ( is_wp_error( $body ) ) {
+            return $body;
+        }
+        $by_id = self::index_sales_orders( isset( $body['data'] ) && is_array( $body['data'] ) ? $body['data'] : array() );
+        return $by_id[ intval( $order_id ) ] ?? null;
+    }
+
+    /**
+     * Pure: the Sales Order name from a run_sales_order_sync response. Fusion
+     * returns `message` = [Sales Order doc, WooCommerce Order doc]. '' if absent.
+     *
+     * @param mixed $body Decoded response.
+     * @return string
+     */
+    public static function so_name_from_sync_response( $body ) {
+        $docs = ( is_array( $body ) && isset( $body['message'] ) ) ? $body['message'] : null;
+        if ( ! is_array( $docs ) ) {
+            return '';
+        }
+        if ( isset( $docs['doctype'] ) ) {
+            $docs = array( $docs );
+        }
+        foreach ( $docs as $doc ) {
+            if ( is_array( $doc ) && 'Sales Order' === ( $doc['doctype'] ?? '' ) && ! empty( $doc['name'] ) && is_string( $doc['name'] ) ) {
+                return $doc['name'];
+            }
+        }
+        return '';
+    }
+
+    /**
+     * Read one key from the first shipping-method instance that has it set
+     * (same resolution pattern as resolve_erp_url). '' when none does.
+     */
+    public static function resolve_setting( $key ) {
         global $wpdb;
         $rows = $wpdb->get_results(
             $wpdb->prepare(
@@ -698,13 +813,13 @@ class ES_Order_Actions {
                 'woocommerce_erpnext_shipping_%_settings'
             )
         );
-        foreach ( $rows as $row ) {
+        foreach ( (array) $rows as $row ) {
             $opts = maybe_unserialize( $row->option_value );
-            if ( is_array( $opts ) && ! empty( $opts['erp_so_prefix'] ) ) {
-                return $opts['erp_so_prefix'];
+            if ( is_array( $opts ) && ! empty( $opts[ $key ] ) && is_string( $opts[ $key ] ) ) {
+                return $opts[ $key ];
             }
         }
-        return 'WEB1-';
+        return '';
     }
 
     /**
