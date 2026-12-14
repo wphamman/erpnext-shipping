@@ -4,6 +4,19 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [1.16.0] - unreleased (built and tested 2026-12-14, switched OFF by default)
+
+### Added
+- **Order sync guard: paid orders that never reached ERPNext are retried, and relinked only on an exact match.** Off until **Order sync guard** is ticked on an ERPNext Shipping method (ERPNext section). Retail #31374 (R250 gift card, 30 Nov) never became a Sales Order because its ERP item had lost its WooCommerce link; it took three people and three days to find and fix. When on, every 15 minutes:
+  - Does nothing while Fusion's own sync is paused for the site (WooCommerce Server `enable_sync` = 0), or when ERPNext can't be read.
+  - Finds paid orders (processing, completed and this plugin's fulfilment statuses) paid 1 hour to 7 days ago with no Sales Order, looked up by `woocommerce_id` + WooCommerce Server as in 1.15.3.
+  - More than 5 missing at once: changes nothing and emails once a day (something bigger is wrong).
+  - Acts on one order per run. If a line's Woo product (variation id if any) has no ERP link, it adds the link only when it is exact and unique: the line's SKU is an enabled, non-template ERP Item, no link row (enabled or disabled) claims that Woo id, the Item has no link to this site yet, and no other line shares the SKU. The link is read back. Any doubt: no writes at all, one email naming the missing piece, order marked as needing a person.
+  - Then queues the existing **Force ERPNext Sync** job. The next run checks; still missing after 3 tries, 15 minutes apart: one email with the last sync result.
+  - Every step leaves an order note. Alerts go to **Order sync guard alerts to** (blank = site admin email).
+- Tests: `tests/test-order-sync-guard.php` (fake ERP + shop); suite 695/695. Read-only live dry run against both shops (`tools/order_guard_dryrun.php` in the WebsiteClaude repo): retail 31/31 and wholesale 2/2 paid orders found in ERPNext, simulated relink/crossed-link/missing-item cases correct, zero writes. Outside review: GPT-6.3 Astra (medium), 4 rounds, final round no blockers.
+- A guard-queued Force Sync job re-checks, when it runs, that the guard is still on, the order is still paid, the settings still match and Fusion sync is on. A person's Force Sync click is unchanged.
+
 ## [1.15.3] - 2026-12-03
 
 ### Fixed

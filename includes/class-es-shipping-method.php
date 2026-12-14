@@ -96,6 +96,19 @@ class ES_Shipping_Method extends WC_Shipping_Method {
                 'placeholder' => (string) wp_parse_url( home_url(), PHP_URL_HOST ),
                 'description' => __( 'Name of this site\'s WooCommerce Server record in ERPNext (its domain). Leave blank to use this site\'s domain. Used to find this site\'s Sales Orders for the ERPNext link, the ERP sync column and Force ERPNext Sync.', 'erpnext-shipping' ),
             ),
+            'order_guard_enabled' => array(
+                'title'       => __( 'Order sync guard', 'erpnext-shipping' ),
+                'type'        => 'checkbox',
+                'label'       => __( 'Retry paid orders that did not reach ERPNext', 'erpnext-shipping' ),
+                'default'     => 'no',
+                'description' => __( 'Every 15 minutes: paid orders older than 1 hour with no Sales Order get a Force ERPNext Sync (3 tries). A lost item link is re-added only on an exact, unique SKU match. Anything else is emailed to the address below. Does nothing while Fusion sync is paused.', 'erpnext-shipping' ),
+            ),
+            'order_guard_alert_email' => array(
+                'title'       => __( 'Order sync guard alerts to', 'erpnext-shipping' ),
+                'type'        => 'text',
+                'default'     => '',
+                'description' => __( 'Who is emailed when an order needs a person (comma-separated). Blank = the site admin email.', 'erpnext-shipping' ),
+            ),
             'erp_sync_button' => array(
                 'title' => __( 'Stock Sync', 'erpnext-shipping' ),
                 'type'  => 'sync_button',

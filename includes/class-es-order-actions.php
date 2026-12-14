@@ -471,8 +471,11 @@ class ES_Order_Actions {
      *
      * @return string One of: 'busy' | 'noerp' | 'queued' | 'noqueue'.
      */
-    private static function enqueue_force_sync( $order_id ) {
+    private static function enqueue_force_sync( $order_id, $origin = '' ) {
         $order_id = intval( $order_id );
+        // A person's click keeps the original one-argument job; the order sync
+        // guard's job carries its origin so the worker re-checks eligibility.
+        $job_args = ( 'guard' === $origin ) ? array( $order_id, 'guard' ) : array( $order_id );
         $lock_key = 'es_force_sync_lock_' . $order_id;
 
         if ( get_transient( $lock_key ) ) {
@@ -487,7 +490,7 @@ class ES_Order_Actions {
         if ( function_exists( 'as_enqueue_async_action' ) ) {
             // as_enqueue_async_action() returns 0 on a scheduling error — don't
             // report "queued" (with a held lock + no job) if the enqueue failed.
-            $action_id = as_enqueue_async_action( 'es_force_sync_job', array( $order_id ), 'erpnext-shipping' );
+            $action_id = as_enqueue_async_action( 'es_force_sync_job', $job_args, 'erpnext-shipping' );
             if ( $action_id ) {
                 return 'queued';
             }
@@ -495,7 +498,7 @@ class ES_Order_Actions {
             return 'noqueue';
         }
         // Fallback: WP-Cron single event, nudged to run promptly.
-        if ( wp_schedule_single_event( time() + 1, 'es_force_sync_job', array( $order_id ) ) ) {
+        if ( wp_schedule_single_event( time() + 1, 'es_force_sync_job', $job_args ) ) {
             if ( function_exists( 'spawn_cron' ) ) {
                 spawn_cron();
             }
@@ -506,12 +509,22 @@ class ES_Order_Actions {
     }
 
     /**
+     * Queue the Force ERPNext Sync job for an order (used by the order sync
+     * guard, v1.16.0). Same job, lock and notes as the button.
+     *
+     * @return string 'busy' | 'noerp' | 'queued' | 'noqueue'
+     */
+    public static function queue_force_sync( $order_id ) {
+        return self::enqueue_force_sync( $order_id, 'guard' );
+    }
+
+    /**
      * Background worker (Action Scheduler async action, or WP-Cron fallback).
      * Runs the slow ERPNext sync away from the HTTP request and records the
      * outcome on the order as a note + meta. Registered in erpnext-shipping.php
      * outside the is_admin() gate so the cron/loopback queue runner can find it.
      */
-    public static function run_force_sync_job( $order_id ) {
+    public static function run_force_sync_job( $order_id, $origin = '' ) {
         $order_id = intval( $order_id );
         $lock_key = 'es_force_sync_lock_' . $order_id;
 
@@ -529,6 +542,20 @@ class ES_Order_Actions {
         if ( ! $client ) {
             delete_transient( $lock_key );
             self::log_force_sync_result( $order_id, false, __( 'ERPNext credentials are not configured.', 'erpnext-shipping' ) );
+            return;
+        }
+
+        // v1.16.0: a sync the order sync guard queued (origin 'guard') re-checks,
+        // at run time, that the guard is still on and the order is still paid.
+        // A person's Force Sync click is never second-guessed.
+        $guard_skip = ( 'guard' === $origin ) ? self::guard_job_should_skip( $order_id ) : '';
+        if ( '' !== $guard_skip ) {
+            // Lock left alone: it may by now belong to a person's newer click
+            // (it expires on its own after FORCE_SYNC_LOCK_TTL).
+            $o = wc_get_order( $order_id );
+            if ( $o ) {
+                $o->add_order_note( 'Order sync guard: queued ERPNext sync skipped; ' . $guard_skip . '.' );
+            }
             return;
         }
 
@@ -598,6 +625,31 @@ class ES_Order_Actions {
         } finally {
             delete_transient( $lock_key );
         }
+    }
+
+    /** For a job the order sync guard queued: '' to go ahead, else the reason to skip. */
+    private static function guard_job_should_skip( $order_id ) {
+        $order = wc_get_order( $order_id );
+        if ( ! $order ) {
+            return 'the order no longer exists';
+        }
+        require_once __DIR__ . '/class-es-order-sync-guard-wp.php';
+        if ( ! ES_Order_Sync_Guard_WP::enabled() ) {
+            return 'the guard has been switched off';
+        }
+        if ( ! ES_WP_Order_Guard_Shop::is_paid( $order ) ) {
+            return 'the order is no longer paid (' . $order->get_status() . ')';
+        }
+        $mismatch = ES_Order_Sync_Guard_WP::config_mismatch();
+        if ( '' !== $mismatch ) {
+            return $mismatch;
+        }
+        $check = ES_ERPNext_Client::from_settings( 5 );
+        $sync  = $check ? ( new ES_WP_Order_Guard_ERP( $check ) )->sync_enabled( self::woocommerce_server_name() ) : null;
+        if ( true !== $sync ) {
+            return null === $sync ? 'ERPNext could not be read to confirm Fusion sync is on' : 'Fusion sync is paused for this site';
+        }
+        return '';
     }
 
     /**

@@ -2,7 +2,7 @@
 /**
  * Plugin Name: ERPNext Shipping for WooCommerce
  * Description: Real-time multi-carrier shipping rates with ERPNext stock-based warehouse routing.
- * Version: 1.15.3
+ * Version: 1.16.0
  * Author: ERPNext Shipping Contributors
  * Requires Plugins: woocommerce
  * Requires at least: 6.0
@@ -17,7 +17,7 @@
 
 defined( 'ABSPATH' ) || exit;
 
-define( 'ES_SHIPPING_VERSION', '1.15.3' );
+define( 'ES_SHIPPING_VERSION', '1.16.0' );
 define( 'ES_SHIPPING_PATH', plugin_dir_path( __FILE__ ) );
 
 // TCG Locker (PUDO) — sandbox API base default. Origin is derived by stripping
@@ -237,7 +237,7 @@ function es_fulfillment_init() {
         // can't hit the 30s PHP time limit. Its callback must be registered in ALL
         // contexts — Action Scheduler runs the queue from cron/loopback where
         // is_admin() is false — so register it here, outside the admin gate.
-        add_action( 'es_force_sync_job', array( 'ES_Order_Actions', 'run_force_sync_job' ), 10, 1 );
+        add_action( 'es_force_sync_job', array( 'ES_Order_Actions', 'run_force_sync_job' ), 10, 2 );
 
         if ( is_admin() ) {
             require_once ES_SHIPPING_PATH . 'includes/class-es-diagnostics-page.php';
@@ -599,6 +599,7 @@ function es_shipping_activate() {
 register_activation_hook( __FILE__, 'es_shipping_activate' );
 
 function es_shipping_deactivate() {
+    wp_clear_scheduled_hook( 'es_order_sync_guard' );
     wp_clear_scheduled_hook( 'es_shipping_stock_sync' );
     wp_clear_scheduled_hook( 'es_fulfillment_tracking_poll' );
     wp_clear_scheduled_hook( 'es_fulfillment_watchdog' );
@@ -632,6 +633,21 @@ add_action( 'admin_init', function () {
         }
     }
 } );
+
+// v1.16.0 order sync guard: off unless "Order sync guard" is ticked on an
+// ERPNext Shipping method. The cron exists only while it is on.
+add_action( 'es_order_sync_guard', function () {
+    require_once ES_SHIPPING_PATH . 'includes/class-es-order-sync-guard-wp.php';
+    ES_Order_Sync_Guard_WP::run();
+} );
+add_action( 'admin_init', function () {
+    require_once ES_SHIPPING_PATH . 'includes/class-es-order-sync-guard-wp.php';
+    ES_Order_Sync_Guard_WP::sync_schedule();
+} );
+add_action( 'woocommerce_update_options_shipping_erpnext_shipping', function () {
+    require_once ES_SHIPPING_PATH . 'includes/class-es-order-sync-guard-wp.php';
+    ES_Order_Sync_Guard_WP::sync_schedule();
+}, 20 );
 
 // Hook the sync action.
 add_action( 'es_shipping_stock_sync', function () {
