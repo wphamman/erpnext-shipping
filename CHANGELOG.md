@@ -4,7 +4,15 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
-## [1.16.0] - unreleased (built and tested 2026-12-14, switched OFF by default)
+## [1.16.1] - unreleased (replaces 1.16.0, which was never deployed)
+
+### Fixed
+- Order sync guard (still OFF by default), from the second outside review (Grok, 23 Dec 2026):
+  - A guard-queued sync now spends at most 25 s on ERPNext in total (5 s check + 20 s sync). It could take 30 s, the host's hard limit, and be cut off before it recorded a result. A person's Force Sync click keeps its 25 s.
+  - When a queued sync is skipped (ERPNext too slow to confirm, or Fusion paused), the reason is kept, so the "not in ERPNext after 3 tries" email says what happened.
+- Tests: `tests/test-guard-job.php` runs the real job against stubbed WordPress functions.
+
+## [1.16.0] - never deployed (built and tested 2026-12-14, switched OFF by default)
 
 ### Added
 - **Order sync guard: paid orders that never reached ERPNext are retried, and relinked only on an exact match.** Off until **Order sync guard** is ticked on an ERPNext Shipping method (ERPNext section). Retail #31374 (R250 gift card, 30 Nov) never became a Sales Order because its ERP item had lost its WooCommerce link; it took three people and three days to find and fix. When on, every 15 minutes:

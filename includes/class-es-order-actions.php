@@ -538,7 +538,9 @@ class ES_Order_Actions {
             @set_time_limit( 0 );
         }
 
-        $client = ES_ERPNext_Client::from_settings( 25 );
+        // A guard-queued job first spends up to 5 s on its own check, so its sync
+        // call gets 20 s: the two together stay at the same 25 s.
+        $client = ES_ERPNext_Client::from_settings( 'guard' === $origin ? 20 : 25 );
         if ( ! $client ) {
             delete_transient( $lock_key );
             self::log_force_sync_result( $order_id, false, __( 'ERPNext credentials are not configured.', 'erpnext-shipping' ) );
@@ -548,13 +550,18 @@ class ES_Order_Actions {
         // v1.16.0: a sync the order sync guard queued (origin 'guard') re-checks,
         // at run time, that the guard is still on and the order is still paid.
         // A person's Force Sync click is never second-guessed.
+        $started_at = microtime( true );
         $guard_skip = ( 'guard' === $origin ) ? self::guard_job_should_skip( $order_id ) : '';
         if ( '' !== $guard_skip ) {
             // Lock left alone: it may by now belong to a person's newer click
             // (it expires on its own after FORCE_SYNC_LOCK_TTL).
             $o = wc_get_order( $order_id );
             if ( $o ) {
-                $o->add_order_note( 'Order sync guard: queued ERPNext sync skipped; ' . $guard_skip . '.' );
+                $why = 'Order sync guard: queued ERPNext sync skipped; ' . $guard_skip . '.';
+                // The try still counts (after 3 a person is told); the email then quotes this reason.
+                $o->update_meta_data( ES_Order_Sync_Guard::META_WHY, $why );
+                $o->save_meta_data();
+                $o->add_order_note( $why );
             }
             return;
         }
@@ -565,9 +572,8 @@ class ES_Order_Actions {
         // order never reached ERPNext — the case Force Sync exists for. (Syncing by
         // sales_order_name 404s for a missing SO.) Verified against Fusion v1.17.2
         // on 2026-12-03: a re-run on an existing order updated it, no duplicate.
-        $order_ref  = self::woocommerce_order_ref( $order_id );
-        $started_at = microtime( true );
-        $result     = $client->post(
+        $order_ref = self::woocommerce_order_ref( $order_id );
+        $result    = $client->post(
             '/api/method/woocommerce_fusion.tasks.sync_sales_orders.run_sales_order_sync',
             array( 'woocommerce_order_name' => $order_ref )
         );
